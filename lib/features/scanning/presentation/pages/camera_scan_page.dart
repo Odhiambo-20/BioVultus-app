@@ -185,6 +185,7 @@ class _CameraScanPageState extends State<CameraScanPage> {
       _frameIndex = 0;
       _pendingFrame = null;
       setState(() => _scanning = true);
+      debugPrint('[FacePipeline] scan_started lens=${controller.description.lensDirection}');
       _frameWorker ??= _runRetinaFaceWorker();
       await controller.startImageStream(_onCameraFrame);
       debugPrint('[CameraScan] image stream started '
@@ -203,7 +204,8 @@ class _CameraScanPageState extends State<CameraScanPage> {
   Future<void> _stopStream() async {
     _scanning = false;
     _pendingFrame = null;
-    _frameWake?.complete();
+    final wake = _frameWake;
+    if (wake != null && !wake.isCompleted) wake.complete();
     _frameWake = null;
     final controller = _controller;
     if (controller != null && controller.value.isStreamingImages) {
@@ -371,16 +373,22 @@ class _CameraScanPageState extends State<CameraScanPage> {
   void _onCameraFrame(CameraImage frame) {
     if (!_scanning) return;
     final index = _frameIndex++;
+    if (index < 4 || index % 30 == 0) {
+      debugPrint('[FacePipeline] camera_frame index=$index '
+          'size=${frame.width}x${frame.height}');
+    }
     // Worker 1: admit only 0,3,6,... and keep at most the newest admitted
     // frame. RetinaFace never receives indexes 1,2,4,5,... and never builds
     // an unbounded queue behind a slow inference call.
     if (index % _frameStride != 0) return;
+    debugPrint('[FaceWorker1] admitted index=$index stride=$_frameStride');
     _pendingFrame = _IndexedCameraFrame(frame, index);
     final wake = _frameWake;
     if (wake != null && !wake.isCompleted) wake.complete();
   }
 
   Future<void> _runRetinaFaceWorker() async {
+    debugPrint('[FaceWorker1] started');
     while (mounted) {
       if (!_scanning) {
         _frameWake = Completer<void>();
@@ -395,6 +403,7 @@ class _CameraScanPageState extends State<CameraScanPage> {
       final item = _pendingFrame;
       _pendingFrame = null;
       if (!_scanning || item == null) continue;
+      debugPrint('[FaceWorker1] dispatch index=${item.index} to=RetinaFace');
       await _processCameraFrame(item.frame, item.index);
     }
   }
@@ -408,6 +417,9 @@ class _CameraScanPageState extends State<CameraScanPage> {
       );
       final faces = await _faceDetector.detect(image);
       if (!mounted || !_scanning) return;
+      debugPrint('[RetinaFaceWorker] completed index=$frameIndex '
+          'faces=${faces.length} provider=${_faceDetector.lastExecutionProvider} '
+          'native_ms=${_faceDetector.lastNativeTotalMilliseconds?.toStringAsFixed(1) ?? 'n/a'}');
       _frameWidth = image.width;
       _frameHeight = image.height;
       final rearCamera = _controller!.description.lensDirection ==
@@ -431,8 +443,17 @@ class _CameraScanPageState extends State<CameraScanPage> {
       // This is deliberately separate from inference so painting never blocks
       // the RetinaFace worker. The box uses the returned rectangle, therefore
       // it changes position and size on every admitted frame.
+      if (faces.isEmpty) {
+        // Never retain a stale box when RetinaFace reports no face.
+        _faces.value = const [];
+        debugPrint('[FaceWorker2] ui_clear index=$frameIndex reason=no_face');
+      }
       scheduleMicrotask(() {
-        if (mounted && _scanning) _faces.value = faces;
+        if (mounted && _scanning) {
+          _faces.value = faces;
+          debugPrint('[FaceWorker2] ui_update index=$frameIndex '
+              'faces=${faces.length}');
+        }
       });
 
       // Send on the first green detection. Not awaited: tracking continues
@@ -458,7 +479,8 @@ class _CameraScanPageState extends State<CameraScanPage> {
   void dispose() {
     _scanning = false;
     _pendingFrame = null;
-    _frameWake?.complete();
+    final wake = _frameWake;
+    if (wake != null && !wake.isCompleted) wake.complete();
     _stopStream().ignore();
     _faceDetector.dispose();
     _controller?.dispose();
@@ -913,31 +935,13 @@ class _FaceBoxOverlay extends StatelessWidget {
 
   Widget _box(FaceDetection face, int index, double scale, double offsetX,
       double offsetY, double viewWidth, double viewHeight) {
-    // Production camera overlays use the visible face rectangle, not the raw
-    // decoder box. Raw boxes may extend far outside the frame and create huge
-    // overlays. Add a small margin, then clamp the result to the viewport.
-    final faceWidth = math.max(face.right - face.left, 1.0);
-    final faceHeight = math.max(face.bottom - face.top, 1.0);
-    final eyeDistance = math.sqrt(
-      math.pow(face.landmarks.rightEye.x - face.landmarks.leftEye.x, 2) +
-          math.pow(face.landmarks.rightEye.y - face.landmarks.leftEye.y, 2),
-    );
-    // RetinaFace boxes can include extra head/background pixels. Phone
-    // camera overlays use facial geometry as the tracking box; inter-eye
-    // distance is stable and naturally becomes smaller/larger with distance.
-    // The detector box remains an upper bound so the frame stays on the face.
-    final landmarkSide = eyeDistance > 1 ? eyeDistance * 3.2 : double.infinity;
-    final trackedFaceSide = math.min(math.max(faceWidth, faceHeight), landmarkSide);
-    final margin = trackedFaceSide * 0.03;
-    final maxSide = math.min(viewWidth, viewHeight) * 0.85;
-    final side = ((trackedFaceSide + margin * 2) * scale)
-        .clamp(1.0, maxSide)
-        .toDouble();
-    final rawCenterX = offsetX + (face.left + face.right) / 2 * scale;
-    final rawCenterY = offsetY + (face.top + face.bottom) / 2 * scale;
-    final centerX = rawCenterX.clamp(side / 2, viewWidth - side / 2).toDouble();
-    final centerY = rawCenterY.clamp(side / 2, viewHeight - side / 2).toDouble();
-    final x = mirror ? viewWidth - centerX : centerX;
+    // Square frame: side = BBOX width, centred on the BBOX.
+    final side = face.width * scale;
+    final width = side;
+    final height = side;
+    final rawLeft = offsetX + face.left * scale;
+    final left = mirror ? viewWidth - rawLeft - width : rawLeft;
+    final top = offsetY + face.centerY * scale - side / 2;
     final green = _isQualifiedFace(face, imageWidth, imageHeight,
         rearCamera: rearCamera);
 
@@ -945,10 +949,10 @@ class _FaceBoxOverlay extends StatelessWidget {
       key: ValueKey(index),
       duration: _boxGlide,
       curve: Curves.linear,
-      left: x - side / 2,
-      top: centerY - side / 2,
-      width: side,
-      height: side,
+      left: left,
+      top: top,
+      width: width,
+      height: height,
       child: DecoratedBox(
         decoration: BoxDecoration(
           border: Border.all(
