@@ -988,8 +988,10 @@ String _faceQualificationReason(
           face.height / math.max(frameHeight, 1),
         )
       : math.max(face.width / 640.0, face.height / 640.0);
-  final farLimit = rearCamera ? 0.18 : 0.34;
-  final closeLimit = rearCamera ? 0.80 : 0.72;
+  // Rear-camera thresholds remain unchanged. These values apply only to the
+  // front/selfie camera.
+  final farLimit = rearCamera ? 0.18 : 0.20;
+  final closeLimit = rearCamera ? 0.80 : 0.65;
   if (size < farLimit) return 'FAR';
   if (size > closeLimit) return 'TOO_CLOSE';
   if (face.confidence < 0.83) return 'LOW_CONFIDENCE';
