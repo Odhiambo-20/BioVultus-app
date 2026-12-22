@@ -918,7 +918,10 @@ class _FaceBoxOverlay extends StatelessWidget {
     // overlays. Add a small margin, then clamp the result to the viewport.
     final faceWidth = math.max(face.right - face.left, 1.0);
     final faceHeight = math.max(face.bottom - face.top, 1.0);
-    final margin = math.max(faceWidth, faceHeight) * 0.12;
+    // Keep the overlay close to the detected face. A large margin makes a
+    // distant face look artificially large even when RetinaFace shrinks its
+    // bounding box correctly.
+    final margin = math.max(faceWidth, faceHeight) * 0.03;
     final maxSide = math.min(viewWidth, viewHeight) * 0.85;
     final side = ((math.max(faceWidth, faceHeight) + margin * 2) * scale)
         .clamp(1.0, maxSide)
