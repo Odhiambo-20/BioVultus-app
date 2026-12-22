@@ -10,7 +10,7 @@ class AndroidTfliteImageSession {
     required this.executionProvider,
   });
 
-  static const _channel = MethodChannel('com.example.wrytte/tflite_image');
+  static const _channel = MethodChannel('com.example.biovultus_app/tflite_image');
 
   final String id;
   final String executionProvider;

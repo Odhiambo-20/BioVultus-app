@@ -101,9 +101,7 @@ class RetinaFaceDetector {
 
   Future<void> initialize() async {
     if (isReady) return;
-    // The Android LiteRT bridge is not registered in this application yet.
-    // Keep the verified ONNX Runtime path until the native channel is added.
-    if (false && Platform.isAndroid) {
+    if (Platform.isAndroid) {
       // The converted model is numerically validated against the bundled
       // ONNX RetinaFace export. Android tries LiteRT GPU first; CPU is used
       // only when this device cannot initialize its GPU delegate.

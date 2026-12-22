@@ -20,6 +20,12 @@ const int _frameStride = 3;
 /// Glide time between two detections.
 const Duration _boxGlide = Duration(milliseconds: 100);
 
+class _IndexedCameraFrame {
+  const _IndexedCameraFrame(this.frame, this.index);
+  final CameraImage frame;
+  final int index;
+}
+
 /// Top-level so it can run in a background isolate through compute().
 Uint8List _encodeJpg(img.Image image) =>
     Uint8List.fromList(img.encodeJpg(image, quality: 90));
@@ -43,8 +49,10 @@ class _CameraScanPageState extends State<CameraScanPage> {
   // Only the overlay rebuilds when this changes, not the whole page.
   final ValueNotifier<List<FaceDetection>> _faces = ValueNotifier(const []);
   bool _scanning = false;
-  bool _processingFrame = false;
   int _frameIndex = 0;
+  _IndexedCameraFrame? _pendingFrame;
+  Completer<void>? _frameWake;
+  Future<void>? _frameWorker;
   int _frameWidth = 1;
   int _frameHeight = 1;
   String? _capturedImagePath;
@@ -143,9 +151,6 @@ class _CameraScanPageState extends State<CameraScanPage> {
     _scanning = false;
     try {
       await _stopStream();
-      while (_processingFrame) {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
       if (!mounted) return;
       _faces.value = const [];
       setState(() => _loading = true);
@@ -178,7 +183,9 @@ class _CameraScanPageState extends State<CameraScanPage> {
     try {
       _faces.value = const [];
       _frameIndex = 0;
+      _pendingFrame = null;
       setState(() => _scanning = true);
+      _frameWorker ??= _runRetinaFaceWorker();
       await controller.startImageStream(_onCameraFrame);
       debugPrint('[CameraScan] image stream started '
           'lens=${controller.description.lensDirection}');
@@ -194,6 +201,10 @@ class _CameraScanPageState extends State<CameraScanPage> {
   }
 
   Future<void> _stopStream() async {
+    _scanning = false;
+    _pendingFrame = null;
+    _frameWake?.complete();
+    _frameWake = null;
     final controller = _controller;
     if (controller != null && controller.value.isStreamingImages) {
       await controller.stopImageStream();
@@ -360,12 +371,32 @@ class _CameraScanPageState extends State<CameraScanPage> {
   void _onCameraFrame(CameraImage frame) {
     if (!_scanning) return;
     final index = _frameIndex++;
-    // Only indexes 0, 3, 6... are used. If RetinaFace is still busy, skip and
-    // take the next one so the square never works on a stale queued frame.
-    if (index % _frameStride != 0 || _processingFrame) return;
-    _processingFrame = true;
-    _processCameraFrame(frame, index)
-        .whenComplete(() => _processingFrame = false);
+    // Worker 1: admit only 0,3,6,... and keep at most the newest admitted
+    // frame. RetinaFace never receives indexes 1,2,4,5,... and never builds
+    // an unbounded queue behind a slow inference call.
+    if (index % _frameStride != 0) return;
+    _pendingFrame = _IndexedCameraFrame(frame, index);
+    final wake = _frameWake;
+    if (wake != null && !wake.isCompleted) wake.complete();
+  }
+
+  Future<void> _runRetinaFaceWorker() async {
+    while (mounted) {
+      if (!_scanning) {
+        _frameWake = Completer<void>();
+        await _frameWake!.future;
+        continue;
+      }
+      while (_scanning && _pendingFrame == null) {
+        _frameWake = Completer<void>();
+        await _frameWake!.future;
+      }
+      if (!mounted) return;
+      final item = _pendingFrame;
+      _pendingFrame = null;
+      if (!_scanning || item == null) continue;
+      await _processCameraFrame(item.frame, item.index);
+    }
   }
 
   Future<void> _processCameraFrame(CameraImage frame, int frameIndex) async {
@@ -396,7 +427,13 @@ class _CameraScanPageState extends State<CameraScanPage> {
       }
 
       // Move/resize the square first. An empty list removes it.
-      _faces.value = faces;
+      // Worker 2: publish only the newest RetinaFace result to the overlay.
+      // This is deliberately separate from inference so painting never blocks
+      // the RetinaFace worker. The box uses the returned rectangle, therefore
+      // it changes position and size on every admitted frame.
+      scheduleMicrotask(() {
+        if (mounted && _scanning) _faces.value = faces;
+      });
 
       // Send on the first green detection. Not awaited: tracking continues
       // while the request is in flight.
@@ -420,6 +457,8 @@ class _CameraScanPageState extends State<CameraScanPage> {
   @override
   void dispose() {
     _scanning = false;
+    _pendingFrame = null;
+    _frameWake?.complete();
     _stopStream().ignore();
     _faceDetector.dispose();
     _controller?.dispose();
