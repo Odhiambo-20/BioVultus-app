@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter/services.dart';
+import 'package:camera/camera.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -215,12 +217,28 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _openGallery() async {
     final detector = RetinaFaceDetector();
-    await detector.initialize();
-    await Navigator.of(context).push<String>(
-      MaterialPageRoute<String>(
-        builder: (_) => GalleryPickerPage(prewarmedDetector: detector),
-      ),
-    );
+    // Warm RetinaFace without delaying the Gallery route animation.
+    unawaited(detector.initialize());
+    // Start the same camera-plugin permission flow used by CameraScanPage,
+    // without delaying the Gallery route.
+    unawaited(_requestCameraPermission());
+    try {
+      await Navigator.of(context).push<String>(
+        MaterialPageRoute<String>(
+          builder: (_) => GalleryPickerPage(prewarmedDetector: detector),
+        ),
+      );
+    } finally {
+      detector.dispose();
+    }
+  }
+
+  Future<void> _requestCameraPermission() async {
+    try {
+      await availableCameras();
+    } catch (error) {
+      debugPrint('[Gallery] camera permission/request failed: $error');
+    }
   }
 
   Future<void> _openCamera() async {
