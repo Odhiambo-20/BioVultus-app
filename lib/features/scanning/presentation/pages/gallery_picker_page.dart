@@ -10,7 +10,6 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:image/image.dart' as img;
 import 'package:photo_manager/photo_manager.dart';
 import 'package:photo_manager_image_provider/photo_manager_image_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../app/di/api_dependencies.dart';
 import '../../../home/presentation/pages/home_page.dart';
 import '../../data/face/retinaface_detector.dart';
@@ -114,8 +113,9 @@ class _GalleryPickerPageState extends State<GalleryPickerPage> {
         _denied = false;
       });
     }
+
     final permission = await _ensurePhotoAccess();
-    if (!permission.isAuth && !permission.hasAccess) {
+    if (!permission.hasAccess) {
       if (mounted) {
         setState(() {
           _loading = false;
@@ -174,18 +174,17 @@ class _GalleryPickerPageState extends State<GalleryPickerPage> {
         mediaLocation: false,
       ),
     );
+
     final current = await PhotoManager.getPermissionState(
       requestOption: requestOption,
     );
+
     if (current.hasAccess) return current;
 
-    final preferences = await SharedPreferences.getInstance();
-    if (preferences.getBool(_permissionPromptCompletedKey) ?? false) {
-      return current;
-    }
+    final requested = await PhotoManager.requestPermissionExtend(
+      requestOption: requestOption,
+    );
 
-    final requested = await PhotoManager.requestPermissionExtend();
-    await preferences.setBool(_permissionPromptCompletedKey, true);
     return requested;
   }
 
@@ -314,9 +313,17 @@ class _GalleryPickerPageState extends State<GalleryPickerPage> {
                       child: _loading
                           ? const Center(child: CircularProgressIndicator())
                           : _denied
-                              ? _PermissionMessage(
-                                  onRetry: _loadImages,
-                                  onOpenSettings: PhotoManager.openSetting,
+                              ? Center(
+                                  child: FilledButton(
+                                    onPressed: () async {
+                                      await PhotoManager.openSetting();
+
+                                      if (mounted) {
+                                        await _loadImages();
+                                      }
+                                    },
+                                    child: const Text('Open settings'),
+                                  ),
                                 )
                               : _images.isEmpty
                                   ? const Center(
@@ -1009,33 +1016,3 @@ class _GalleryScanPageState extends State<GalleryScanPage> {
       );
 }
 
-class _PermissionMessage extends StatelessWidget {
-  const _PermissionMessage({
-    required this.onRetry,
-    required this.onOpenSettings,
-  });
-
-  final VoidCallback onRetry;
-  final Future<void> Function() onOpenSettings;
-
-  @override
-  Widget build(BuildContext context) => Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Photo access is required to open the gallery.',
-                style: TextStyle(color: Colors.white)),
-            const SizedBox(height: 12),
-            FilledButton(
-              onPressed: onRetry,
-              child: const Text('Try again'),
-            ),
-            const SizedBox(height: 8),
-            FilledButton(
-              onPressed: onOpenSettings,
-              child: const Text('Open settings'),
-            ),
-          ],
-        ),
-      );
-}
