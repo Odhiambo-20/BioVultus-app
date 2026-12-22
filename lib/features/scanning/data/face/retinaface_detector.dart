@@ -149,11 +149,22 @@ class RetinaFaceDetector {
       interpolation: img.Interpolation.linear,
     );
     if (_android != null || _androidTflite != null) {
-      final bytes = resized.getBytes(order: img.ChannelOrder.bgr);
+      // Native LiteRT always receives a packed 640x640 tensor. Preserve the
+      // aspect ratio by padding the resized frame, then map detections back to
+      // the camera image coordinates before publishing them to the overlay.
+      final bytes = Uint8List(inputSize * inputSize * 3);
+      final resizedBytes = resized.getBytes(order: img.ChannelOrder.bgr);
+      for (var y = 0; y < resized.height; y++) {
+        final source = y * resized.width * 3;
+        final target = y * inputSize * 3;
+        bytes.setRange(target, target + resized.width * 3, resizedBytes,
+            source);
+      }
       try {
-        return await detectBgr(bytes);
+        return await detectBgr(bytes, coordinateScale: 1 / scale);
       } finally {
         bytes.fillRange(0, bytes.length, 0);
+        resizedBytes.fillRange(0, resizedBytes.length, 0);
       }
     }
     final tensorData = _toBgrTensorPadded(resized);
@@ -161,7 +172,8 @@ class RetinaFaceDetector {
         frameWidth: image.width, frameHeight: image.height);
   }
 
-  Future<List<FaceDetection>> detectBgr(Uint8List bgr) async {
+  Future<List<FaceDetection>> detectBgr(Uint8List bgr,
+      {double coordinateScale = 1.0}) async {
     if (bgr.length != inputSize * inputSize * 3) {
       throw ArgumentError(
         'RetinaFace requires a ${inputSize}x$inputSize packed BGR image; '
@@ -176,7 +188,9 @@ class RetinaFaceDetector {
         width: inputSize,
         height: inputSize,
       );
-      return faces.map(_faceFromNative).toList(growable: false);
+      return faces
+          .map((face) => _faceFromNative(face, coordinateScale))
+          .toList(growable: false);
     }
     if (android != null) {
       final outputs = await android.runBgr(
@@ -217,21 +231,18 @@ class RetinaFaceDetector {
     }
   }
 
-  FaceDetection _faceFromNative(Map<String, dynamic> value) {
+  FaceDetection _faceFromNative(Map<String, dynamic> value,
+      [double coordinateScale = 1.0]) {
     final landmarks = List<num>.from(value['landmarks'] as List);
     math.Point<double> point(int index) => math.Point<double>(
-          landmarks[index * 2].toDouble(),
-          landmarks[index * 2 + 1].toDouble(),
+          landmarks[index * 2].toDouble() * coordinateScale,
+          landmarks[index * 2 + 1].toDouble() * coordinateScale,
         );
+    double scaled(String key) => (value[key] as num).toDouble() * coordinateScale;
     return FaceDetection(
-      left: (value['left'] as num).toDouble(),
-      top: (value['top'] as num).toDouble(),
-      right: (value['right'] as num).toDouble(),
-      bottom: (value['bottom'] as num).toDouble(),
-      rawLeft: (value['rawLeft'] as num).toDouble(),
-      rawTop: (value['rawTop'] as num).toDouble(),
-      rawRight: (value['rawRight'] as num).toDouble(),
-      rawBottom: (value['rawBottom'] as num).toDouble(),
+      left: scaled('left'), top: scaled('top'), right: scaled('right'),
+      bottom: scaled('bottom'), rawLeft: scaled('rawLeft'), rawTop: scaled('rawTop'),
+      rawRight: scaled('rawRight'), rawBottom: scaled('rawBottom'),
       confidence: (value['confidence'] as num).toDouble(),
       landmarks: FaceLandmarks(
         leftEye: point(0),
