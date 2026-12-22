@@ -903,7 +903,7 @@ class _FaceBoxOverlay extends StatelessWidget {
             children: [
               for (var i = 0; i < faces.length; i++)
                 _box(faces[i], i, scale, offsetX, offsetY,
-                    constraints.maxWidth),
+                    constraints.maxWidth, constraints.maxHeight),
             ],
           );
         },
@@ -912,15 +912,21 @@ class _FaceBoxOverlay extends StatelessWidget {
   }
 
   Widget _box(FaceDetection face, int index, double scale, double offsetX,
-      double offsetY, double viewWidth) {
-    // Size and centre both come from the same unclipped rectangle.
-    final left = face.rawLeft ?? face.left;
-    final top = face.rawTop ?? face.top;
-    final right = face.rawRight ?? face.right;
-    final bottom = face.rawBottom ?? face.bottom;
-    final side = math.max(math.max(right - left, bottom - top), 1.0) * scale;
-    final centerX = offsetX + (left + right) / 2 * scale;
-    final centerY = offsetY + (top + bottom) / 2 * scale;
+      double offsetY, double viewWidth, double viewHeight) {
+    // Production camera overlays use the visible face rectangle, not the raw
+    // decoder box. Raw boxes may extend far outside the frame and create huge
+    // overlays. Add a small margin, then clamp the result to the viewport.
+    final faceWidth = math.max(face.right - face.left, 1.0);
+    final faceHeight = math.max(face.bottom - face.top, 1.0);
+    final margin = math.max(faceWidth, faceHeight) * 0.12;
+    final maxSide = math.min(viewWidth, viewHeight) * 0.85;
+    final side = ((math.max(faceWidth, faceHeight) + margin * 2) * scale)
+        .clamp(1.0, maxSide)
+        .toDouble();
+    final rawCenterX = offsetX + (face.left + face.right) / 2 * scale;
+    final rawCenterY = offsetY + (face.top + face.bottom) / 2 * scale;
+    final centerX = rawCenterX.clamp(side / 2, viewWidth - side / 2).toDouble();
+    final centerY = rawCenterY.clamp(side / 2, viewHeight - side / 2).toDouble();
     final x = mirror ? viewWidth - centerX : centerX;
     final green = _isQualifiedFace(face, imageWidth, imageHeight,
         rearCamera: rearCamera);
