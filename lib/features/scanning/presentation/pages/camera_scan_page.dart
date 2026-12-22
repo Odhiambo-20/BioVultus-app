@@ -918,12 +918,19 @@ class _FaceBoxOverlay extends StatelessWidget {
     // overlays. Add a small margin, then clamp the result to the viewport.
     final faceWidth = math.max(face.right - face.left, 1.0);
     final faceHeight = math.max(face.bottom - face.top, 1.0);
-    // Keep the overlay close to the detected face. A large margin makes a
-    // distant face look artificially large even when RetinaFace shrinks its
-    // bounding box correctly.
-    final margin = math.max(faceWidth, faceHeight) * 0.03;
+    final eyeDistance = math.sqrt(
+      math.pow(face.landmarks.rightEye.x - face.landmarks.leftEye.x, 2) +
+          math.pow(face.landmarks.rightEye.y - face.landmarks.leftEye.y, 2),
+    );
+    // RetinaFace boxes can include extra head/background pixels. Phone
+    // camera overlays use facial geometry as the tracking box; inter-eye
+    // distance is stable and naturally becomes smaller/larger with distance.
+    // The detector box remains an upper bound so the frame stays on the face.
+    final landmarkSide = eyeDistance > 1 ? eyeDistance * 3.2 : double.infinity;
+    final trackedFaceSide = math.min(math.max(faceWidth, faceHeight), landmarkSide);
+    final margin = trackedFaceSide * 0.03;
     final maxSide = math.min(viewWidth, viewHeight) * 0.85;
-    final side = ((math.max(faceWidth, faceHeight) + margin * 2) * scale)
+    final side = ((trackedFaceSide + margin * 2) * scale)
         .clamp(1.0, maxSide)
         .toDouble();
     final rawCenterX = offsetX + (face.left + face.right) / 2 * scale;
